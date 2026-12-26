@@ -138,7 +138,19 @@ let state = {
   recordingTimerInterval: null,
   recordingSeconds: 0,
   isRecording: false,
-  isOfflineMode: false
+  isOfflineMode: false,
+
+  // View & Book Anthology State (成書文集)
+  activeView: 'journal', // 'journal' | 'book'
+  bookAnthology: {
+    bookTitle: '歲月拾遺・個人文集',
+    bookSubtitle: '不以當下情緒分類，而是依文章內容脈絡梳理，依日期順排成書。',
+    chapters: []
+  },
+  bookPickerChapterId: null,
+  bookPickerSelectedIds: new Set(),
+  bookClusterProposals: [],
+  bookReaderContext: null
 };
 
 // DOM Elements
@@ -221,6 +233,51 @@ const DOM = {
   newCatEmoji: document.getElementById('new-cat-emoji'),
   newCatName: document.getElementById('new-cat-name'),
   categoriesListContainer: document.getElementById('categories-list-container'),
+
+  // View Switcher & Book Anthology DOM selectors
+  navJournalBtn: document.getElementById('nav-journal-btn'),
+  navBookBtn: document.getElementById('nav-book-btn'),
+  journalView: document.getElementById('journal-view'),
+  bookView: document.getElementById('book-view'),
+  bookBackBtn: document.getElementById('book-back-btn'),
+  bookMainTitle: document.getElementById('book-main-title'),
+  bookMainSubtitle: document.getElementById('book-main-subtitle'),
+  editBookMetaBtn: document.getElementById('edit-book-meta-btn'),
+  bookMetaStats: document.getElementById('book-meta-stats'),
+  bookAddChapterBtn: document.getElementById('book-add-chapter-btn'),
+  bookSmartClusterBtn: document.getElementById('book-smart-cluster-btn'),
+  bookExportManuscriptBtn: document.getElementById('book-export-manuscript-btn'),
+  bookTocList: document.getElementById('book-toc-list'),
+  bookTocUncollectedBtn: document.getElementById('book-toc-uncollected-btn'),
+  bookUncollectedCount: document.getElementById('book-uncollected-count'),
+  bookChaptersContainer: document.getElementById('book-chapters-container'),
+
+  // Book Picker Modal
+  bookPickerModal: document.getElementById('book-picker-modal'),
+  bookPickerTitle: document.getElementById('book-picker-title'),
+  bookPickerSubtitle: document.getElementById('book-picker-subtitle'),
+  bookPickerClose: document.getElementById('book-picker-close'),
+  bookPickerSearch: document.getElementById('book-picker-search'),
+  bookPickerOnlyUncollected: document.getElementById('book-picker-only-uncollected'),
+  bookPickerList: document.getElementById('book-picker-list'),
+  bookPickerSelectedCount: document.getElementById('book-picker-selected-count'),
+  bookPickerCancel: document.getElementById('book-picker-cancel'),
+  bookPickerSave: document.getElementById('book-picker-save'),
+
+  // Book Smart Cluster Modal
+  bookClusterModal: document.getElementById('book-cluster-modal'),
+  bookClusterClose: document.getElementById('book-cluster-close'),
+  bookClusterPreview: document.getElementById('book-cluster-preview'),
+  bookClusterCancel: document.getElementById('book-cluster-cancel'),
+  bookClusterApply: document.getElementById('book-cluster-apply'),
+
+  // Book Full-Article Reader Modal
+  bookReaderModal: document.getElementById('book-reader-modal'),
+  bookReaderBreadcrumb: document.getElementById('book-reader-breadcrumb'),
+  bookReaderEditBtn: document.getElementById('book-reader-edit-btn'),
+  bookReaderClose: document.getElementById('book-reader-close'),
+  bookReaderArticle: document.getElementById('book-reader-article'),
+  bookReaderNav: document.getElementById('book-reader-nav'),
 };
 
 // Initialize Application
@@ -272,6 +329,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           
           await loadMoods();
           await loadCategories();
+          await loadBookAnthology();
           await migrateLegacyEntries(userId);
           await syncDatabase();
           await loadData();
@@ -307,6 +365,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         
         await loadMoods();
         await loadCategories();
+        await loadBookAnthology();
         await loadData();
         lucide.createIcons();
         showToast('已進入本機模式！現有日記與新增內容將安全保存在此設備。', 'info');
@@ -391,6 +450,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     
     await loadMoods();
     await loadCategories();
+    await loadBookAnthology();
     await loadData();
   }
   
@@ -544,6 +604,9 @@ function registerEvents() {
   if (DOM.exportBtn) DOM.exportBtn.addEventListener('click', exportBackup);
   if (DOM.importBtn) DOM.importBtn.addEventListener('click', () => DOM.importFileInput.click());
   if (DOM.importFileInput) DOM.importFileInput.addEventListener('change', handleImportBackup);
+
+  // View Switcher & Book Anthology listeners
+  registerBookEvents();
 }
 
 // Geolocation Fetch & Reverse Geocode
@@ -652,6 +715,9 @@ async function loadData() {
     
     await updateStats();
     applyFilters();
+    if (state.activeView === 'book') {
+      renderBookView();
+    }
   } catch (err) {
     console.error(err);
     showToast('讀取寫作紀錄失敗', 'error');
@@ -689,8 +755,8 @@ async function updateStats() {
   // Render category filter chips on the main timeline feed
   renderFilterCategoryChips(stats.categoryStats);
   
-  // Render sidebar filter tags
-  renderFilterTagChips(stats.tags);
+  // Render top 5 most frequent filter tags
+  renderFilterTagChips(stats.topTags || stats.tags);
 }
 
 // Render Sidebar Category Filter Navigation List
@@ -782,22 +848,36 @@ function renderFilterCategoryChips(categoryStats) {
   });
 }
 
-// Render Tag Filters Chip list
-function renderFilterTagChips(tags) {
+// Render Top 5 Most Frequent Tag Filter Chips
+function renderFilterTagChips(topTags) {
+  const normalizedTags = (topTags || []).slice(0, 5).map(item =>
+    typeof item === 'string' ? { tag: item, count: null } : item
+  );
+
+  // Reset active tag if it is no longer among the top 5
+  if (state.selectedTag !== 'all' && !normalizedTags.some(t => t.tag === state.selectedTag)) {
+    state.selectedTag = 'all';
+  }
+
   const activeTag = state.selectedTag;
   DOM.filterTagChips.innerHTML = `<button class="tag-chip ${activeTag === 'all' ? 'active' : ''}" data-tag="all">全部</button>`;
   
-  tags.forEach(tag => {
+  normalizedTags.forEach(({ tag, count }) => {
     const chip = document.createElement('button');
     chip.className = `tag-chip ${activeTag === tag ? 'active' : ''}`;
     chip.setAttribute('data-tag', tag);
-    chip.textContent = `#${tag}`;
+    if (count !== null && count !== undefined) {
+      chip.title = `共出現 ${count} 篇`;
+      chip.innerHTML = `#${escapeHTML(tag)}<span class="tag-chip-count">${count}</span>`;
+    } else {
+      chip.textContent = `#${tag}`;
+    }
     DOM.filterTagChips.appendChild(chip);
   });
   
   // Bind click event to chips
   DOM.filterTagChips.querySelectorAll('.tag-chip').forEach(chip => {
-    chip.addEventListener('click', (e) => {
+    chip.addEventListener('click', () => {
       DOM.filterTagChips.querySelectorAll('.tag-chip').forEach(c => c.classList.remove('active'));
       chip.classList.add('active');
       state.selectedTag = chip.getAttribute('data-tag');
@@ -3043,4 +3123,1339 @@ function escapeHTML(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
+}
+
+
+/* ==========================================================================
+   Book Anthology Module (依文章內容梳理・章節編排・書頁全文閱讀)
+   ========================================================================== */
+
+const DEFAULT_BOOK_ANTHOLOGY = {
+  bookTitle: '歲月拾遺・個人文集',
+  bookSubtitle: '不以當下情緒分類，而是依文章內容脈絡梳理，依日期順排成書。',
+  chapters: []
+};
+
+function registerBookEvents() {
+  if (DOM.navJournalBtn) {
+    DOM.navJournalBtn.addEventListener('click', () => switchAppView('journal'));
+  }
+  if (DOM.navBookBtn) {
+    DOM.navBookBtn.addEventListener('click', () => switchAppView('book'));
+  }
+  if (DOM.bookBackBtn) {
+    DOM.bookBackBtn.addEventListener('click', () => switchAppView('journal'));
+  }
+  if (DOM.editBookMetaBtn) {
+    DOM.editBookMetaBtn.addEventListener('click', editBookMetadata);
+  }
+  if (DOM.bookAddChapterBtn) {
+    DOM.bookAddChapterBtn.addEventListener('click', createBookChapter);
+  }
+  if (DOM.bookSmartClusterBtn) {
+    DOM.bookSmartClusterBtn.addEventListener('click', openSmartClusterModal);
+  }
+  if (DOM.bookExportManuscriptBtn) {
+    DOM.bookExportManuscriptBtn.addEventListener('click', exportBookManuscript);
+  }
+  if (DOM.bookTocUncollectedBtn) {
+    DOM.bookTocUncollectedBtn.addEventListener('click', () => {
+      const target = document.getElementById('book-uncollected-section');
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+
+  // Article Picker Modal events
+  if (DOM.bookPickerClose) DOM.bookPickerClose.addEventListener('click', closeBookPickerModal);
+  if (DOM.bookPickerCancel) DOM.bookPickerCancel.addEventListener('click', closeBookPickerModal);
+  if (DOM.bookPickerSave) DOM.bookPickerSave.addEventListener('click', saveBookPickerSelection);
+  if (DOM.bookPickerSearch) DOM.bookPickerSearch.addEventListener('input', renderBookPickerList);
+  if (DOM.bookPickerOnlyUncollected) DOM.bookPickerOnlyUncollected.addEventListener('change', renderBookPickerList);
+  if (DOM.bookPickerModal) {
+    DOM.bookPickerModal.addEventListener('click', (e) => {
+      if (e.target === DOM.bookPickerModal) closeBookPickerModal();
+    });
+  }
+
+  // Smart Cluster Modal events
+  if (DOM.bookClusterClose) DOM.bookClusterClose.addEventListener('click', closeSmartClusterModal);
+  if (DOM.bookClusterCancel) DOM.bookClusterCancel.addEventListener('click', closeSmartClusterModal);
+  if (DOM.bookClusterApply) DOM.bookClusterApply.addEventListener('click', applySmartClusterProposals);
+  if (DOM.bookClusterModal) {
+    DOM.bookClusterModal.addEventListener('click', (e) => {
+      if (e.target === DOM.bookClusterModal) closeSmartClusterModal();
+    });
+  }
+
+  // Book Reader Modal events
+  if (DOM.bookReaderClose) DOM.bookReaderClose.addEventListener('click', closeBookReader);
+  if (DOM.bookReaderModal) {
+    DOM.bookReaderModal.addEventListener('click', (e) => {
+      if (e.target === DOM.bookReaderModal) closeBookReader();
+    });
+  }
+  if (DOM.bookReaderEditBtn) {
+    DOM.bookReaderEditBtn.addEventListener('click', () => {
+      const ctx = state.bookReaderContext;
+      if (!ctx || !ctx.entries[ctx.currentIndex]) return;
+      const entryId = ctx.entries[ctx.currentIndex].id;
+      closeBookReader();
+      openEditor(entryId);
+    });
+  }
+
+  // Escape key support for book modals
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (DOM.bookReaderModal && !DOM.bookReaderModal.classList.contains('hidden')) {
+      closeBookReader();
+    } else if (DOM.bookPickerModal && !DOM.bookPickerModal.classList.contains('hidden')) {
+      closeBookPickerModal();
+    } else if (DOM.bookClusterModal && !DOM.bookClusterModal.classList.contains('hidden')) {
+      closeSmartClusterModal();
+    }
+  });
+}
+
+function switchAppView(viewName) {
+  state.activeView = viewName === 'book' ? 'book' : 'journal';
+  const isBook = state.activeView === 'book';
+
+  if (DOM.journalView) DOM.journalView.classList.toggle('hidden', isBook);
+  if (DOM.bookView) DOM.bookView.classList.toggle('hidden', !isBook);
+  if (DOM.navJournalBtn) DOM.navJournalBtn.classList.toggle('active', !isBook);
+  if (DOM.navBookBtn) DOM.navBookBtn.classList.toggle('active', isBook);
+
+  if (isBook) {
+    renderBookView();
+  }
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  lucide.createIcons();
+}
+
+function normalizeBookAnthology(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_BOOK_ANTHOLOGY, chapters: [] };
+  }
+  const chapters = Array.isArray(raw.chapters)
+    ? raw.chapters.map((ch, i) => ({
+        id: ch.id || `chap_${Date.now()}_${i}`,
+        title: (ch.title || `章節 ${i + 1}`).trim(),
+        description: (ch.description || '').trim(),
+        entryIds: Array.isArray(ch.entryIds) ? Array.from(new Set(ch.entryIds.map(id => String(id)))) : []
+      }))
+    : [];
+
+  return {
+    bookTitle: (raw.bookTitle || DEFAULT_BOOK_ANTHOLOGY.bookTitle).trim(),
+    bookSubtitle: (raw.bookSubtitle !== undefined ? raw.bookSubtitle : DEFAULT_BOOK_ANTHOLOGY.bookSubtitle).trim(),
+    chapters
+  };
+}
+
+async function loadBookAnthology() {
+  let loaded = null;
+
+  if (supabase && !state.isOfflineMode) {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const meta = session?.user?.user_metadata || session?.user?.raw_user_meta_data;
+      if (meta && meta.bookAnthology) {
+        loaded = meta.bookAnthology;
+        localStorage.setItem('aurawrite-book-anthology', JSON.stringify(loaded));
+      }
+    } catch (e) {
+      console.warn('Failed to load book anthology from Supabase:', e);
+    }
+  }
+
+  if (!loaded) {
+    try {
+      const localRaw = localStorage.getItem('aurawrite-book-anthology');
+      if (localRaw) loaded = JSON.parse(localRaw);
+    } catch (e) {
+      console.warn('Failed to parse local book anthology:', e);
+    }
+  }
+
+  state.bookAnthology = normalizeBookAnthology(loaded);
+  if (state.activeView === 'book') {
+    renderBookView();
+  }
+}
+
+async function saveBookAnthology() {
+  localStorage.setItem('aurawrite-book-anthology', JSON.stringify(state.bookAnthology));
+
+  if (supabase && !state.isOfflineMode) {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session) {
+        await supabase.auth.updateUser({
+          data: { bookAnthology: state.bookAnthology }
+        });
+      }
+    } catch (err) {
+      console.warn('Syncing book anthology to Supabase metadata failed:', err);
+    }
+  }
+}
+
+// Extract full plain text from an entry (blocks or legacy content)
+function getEntryPlainText(entry) {
+  if (!entry) return '';
+  if (Array.isArray(entry.blocks) && entry.blocks.length > 0) {
+    const textParts = entry.blocks
+      .filter(b => b.type === 'text' && b.value)
+      .map(b => b.value.trim())
+      .filter(Boolean);
+    if (textParts.length > 0) return textParts.join('\n\n');
+  }
+  return (entry.content || '').trim();
+}
+
+// Build a clean literary excerpt (部分文字) for the book view
+function getEntryExcerpt(entry, maxLen = 130) {
+  const plain = getEntryPlainText(entry).replace(/\s+/g, ' ').trim();
+  if (!plain) return '（此篇以影像或語音紀錄為主，點擊閱讀全文）';
+  if (plain.length <= maxLen) return plain;
+  return plain.slice(0, maxLen).trim() + '……';
+}
+
+// Count media attachments inside an entry for subtle hints
+function getEntryMediaSummary(entry) {
+  let images = 0;
+  let audios = 0;
+  let videos = 0;
+  let links = 0;
+  const blocks = Array.isArray(entry.blocks) ? entry.blocks : [];
+  if (blocks.length > 0) {
+    blocks.forEach(b => {
+      if (b.type === 'image' && (b.imageBlob || b.imagePath)) images++;
+      if (b.type === 'audio' && (b.audioBlob || b.audioPath)) audios++;
+      if (b.type === 'video' && (b.videoBlob || b.videoPath)) videos++;
+      if (b.type === 'link' && b.url) links++;
+    });
+  } else {
+    if (entry.imageBlob || entry.imagePath) images++;
+    if (entry.audioBlob || entry.audioPath) audios++;
+  }
+  const parts = [];
+  if (images > 0) parts.push(`🖼 ${images}`);
+  if (audios > 0) parts.push(`🎙 ${audios}`);
+  if (videos > 0) parts.push(`🎞 ${videos}`);
+  if (links > 0) parts.push(`🔗 ${links}`);
+  return parts.join('  ');
+}
+
+// Chronological sort: oldest -> newest (依文章日期順排到最新)
+function sortEntriesChronologically(entries) {
+  return [...entries].sort((a, b) => {
+    const dateA = a.date || '';
+    const dateB = b.date || '';
+    if (dateA !== dateB) return dateA.localeCompare(dateB);
+    const createdA = a.createdAt || '';
+    const createdB = b.createdAt || '';
+    return createdA.localeCompare(createdB);
+  });
+}
+
+function formatBookDate(dateStr) {
+  if (!dateStr) return '';
+  return dateStr.replace(/-/g, '.');
+}
+
+function toChineseChapterNum(zeroBasedIndex) {
+  const n = zeroBasedIndex + 1;
+  const digits = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  if (n <= 9) return `第${digits[n]}輯`;
+  if (n === 10) return '第十輯';
+  if (n < 20) return `第十${digits[n % 10]}輯`;
+  if (n < 100) {
+    const tens = Math.floor(n / 10);
+    const ones = n % 10;
+    return `第${digits[tens]}十${ones === 0 ? '' : digits[ones]}輯`;
+  }
+  return `第 ${n} 輯`;
+}
+
+function getEntriesByIdsChronological(entryIds) {
+  const idSet = new Set((entryIds || []).map(id => String(id)));
+  const matched = state.entries.filter(e => idSet.has(String(e.id)));
+  return sortEntriesChronologically(matched);
+}
+
+function getAllCollectedEntryIdSet() {
+  const collected = new Set();
+  (state.bookAnthology.chapters || []).forEach(ch => {
+    (ch.entryIds || []).forEach(id => collected.add(String(id)));
+  });
+  return collected;
+}
+
+// Render the entire Book Anthology View
+function renderBookView() {
+  if (!DOM.bookChaptersContainer) return;
+
+  const { bookTitle, bookSubtitle, chapters } = state.bookAnthology;
+  if (DOM.bookMainTitle) DOM.bookMainTitle.textContent = bookTitle;
+  if (DOM.bookMainSubtitle) DOM.bookMainSubtitle.textContent = bookSubtitle || '依文章內容脈絡梳理，順排成冊';
+
+  const collectedIds = getAllCollectedEntryIdSet();
+  const uncollectedEntries = sortEntriesChronologically(
+    state.entries.filter(e => !collectedIds.has(String(e.id)))
+  );
+  const collectedCount = state.entries.length - uncollectedEntries.length;
+
+  if (DOM.bookMetaStats) {
+    DOM.bookMetaStats.innerHTML = `
+      <span>共 ${chapters.length} 輯</span>
+      <span>·</span>
+      <span>已收錄 ${collectedCount} 篇</span>
+      <span>·</span>
+      <span>未編入 ${uncollectedEntries.length} 篇</span>
+    `;
+  }
+  if (DOM.bookUncollectedCount) {
+    DOM.bookUncollectedCount.textContent = String(uncollectedEntries.length);
+  }
+
+  // 1. Render Table of Contents (目錄)
+  if (DOM.bookTocList) {
+    if (chapters.length === 0) {
+      DOM.bookTocList.innerHTML = `<p class="book-toc-empty">尚未建立章節。<br>可點上方「新增章節」或「依內容智慧梳理」開始編排您的文集。</p>`;
+    } else {
+      DOM.bookTocList.innerHTML = chapters.map((ch, idx) => {
+        const chEntries = getEntriesByIdsChronological(ch.entryIds);
+        const chapNum = toChineseChapterNum(idx);
+        return `
+          <button type="button" class="book-toc-item" data-chapter-target="${escapeHTML(ch.id)}">
+            <div class="toc-item-main">
+              <span class="toc-item-num">${chapNum}</span>
+              <span class="toc-item-title">${escapeHTML(ch.title)}</span>
+            </div>
+            <span class="toc-item-count">${chEntries.length}</span>
+          </button>
+        `;
+      }).join('');
+
+      DOM.bookTocList.querySelectorAll('[data-chapter-target]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const targetId = btn.getAttribute('data-chapter-target');
+          const el = document.getElementById(`book-chapter-${targetId}`);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      });
+    }
+  }
+
+  // 2. Render Chapters & Uncollected Manuscript
+  DOM.bookChaptersContainer.innerHTML = '';
+
+  if (chapters.length === 0) {
+    const welcome = document.createElement('div');
+    welcome.className = 'book-welcome-card glass-panel';
+    welcome.innerHTML = `
+      <i data-lucide="book-open"></i>
+      <h3>開始梳理您的第一本文集</h3>
+      <p>這裡完全獨立於原本的「文章分類」。您可以依照文章實際的書寫主題建立不同章節，或讓系統直接閱讀您的文章內文，自動為您梳理出脈絡相近的篇章，再依日期由舊至新順排成冊。</p>
+      <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; justify-content: center; margin-top: 0.5rem;">
+        <button type="button" class="primary-btn" id="book-welcome-cluster-btn">
+          <i data-lucide="sparkles"></i>
+          <span>依內容智慧梳理</span>
+        </button>
+        <button type="button" class="secondary-btn book-toolbar-btn" id="book-welcome-add-btn">
+          <i data-lucide="plus"></i>
+          <span>手動新增第一個章節</span>
+        </button>
+      </div>
+    `;
+    DOM.bookChaptersContainer.appendChild(welcome);
+    welcome.querySelector('#book-welcome-cluster-btn').addEventListener('click', openSmartClusterModal);
+    welcome.querySelector('#book-welcome-add-btn').addEventListener('click', createBookChapter);
+  }
+
+  // Render each chapter
+  chapters.forEach((ch, chapIdx) => {
+    const chEntries = getEntriesByIdsChronological(ch.entryIds);
+    const chapNum = toChineseChapterNum(chapIdx);
+    const dateSpan = chEntries.length > 0
+      ? (chEntries.length === 1
+          ? formatBookDate(chEntries[0].date)
+          : `${formatBookDate(chEntries[0].date)} — ${formatBookDate(chEntries[chEntries.length - 1].date)}`)
+      : '';
+
+    const section = document.createElement('section');
+    section.className = 'book-chapter glass-panel';
+    section.id = `book-chapter-${ch.id}`;
+
+    section.innerHTML = `
+      <div class="book-chapter-header">
+        <div class="book-chapter-heading">
+          <span class="book-chapter-num">${chapNum}</span>
+          <h3 class="book-chapter-title">${escapeHTML(ch.title)}</h3>
+          ${ch.description ? `<p class="book-chapter-desc">${escapeHTML(ch.description)}</p>` : ''}
+          ${dateSpan ? `<span class="book-chapter-span">收錄 ${chEntries.length} 篇 · ${dateSpan}（依日期順排）</span>` : ''}
+        </div>
+        <div class="book-chapter-actions">
+          <button type="button" class="book-chapter-pick-btn" data-action="pick">
+            <i data-lucide="list-plus"></i>
+            <span>收錄文章</span>
+          </button>
+          <button type="button" class="book-icon-subtle" data-action="edit" title="編輯章節標題與導語">
+            <i data-lucide="pencil"></i>
+          </button>
+          ${chapIdx > 0 ? `<button type="button" class="book-icon-subtle" data-action="up" title="章節上移"><i data-lucide="arrow-up"></i></button>` : ''}
+          ${chapIdx < chapters.length - 1 ? `<button type="button" class="book-icon-subtle" data-action="down" title="章節下移"><i data-lucide="arrow-down"></i></button>` : ''}
+          <button type="button" class="book-icon-subtle" data-action="delete" title="刪除此章節（不會刪除原文章）">
+            <i data-lucide="trash-2"></i>
+          </button>
+        </div>
+      </div>
+      <div class="book-passages-list"></div>
+    `;
+
+    const passagesListEl = section.querySelector('.book-passages-list');
+
+    if (chEntries.length === 0) {
+      passagesListEl.innerHTML = `
+        <div class="book-chapter-empty">
+          <span>此章節尚未收錄文章</span>
+          <button type="button" class="book-chapter-pick-btn" data-empty-pick>
+            <i data-lucide="list-plus"></i>
+            <span>從文章內容挑選收錄</span>
+          </button>
+        </div>
+      `;
+      passagesListEl.querySelector('[data-empty-pick]').addEventListener('click', () => openBookPickerModal(ch.id));
+    } else {
+      chEntries.forEach((entry, entryIdx) => {
+        const passageEl = document.createElement('article');
+        passageEl.className = 'book-passage-item';
+        const secNum = String(entryIdx + 1).padStart(2, '0');
+        const excerpt = getEntryExcerpt(entry, 135);
+        const mediaHints = getEntryMediaSummary(entry);
+
+        passageEl.innerHTML = `
+          <div class="book-passage-index">${secNum}</div>
+          <div class="book-passage-body">
+            <div class="book-passage-top">
+              <h4 class="book-passage-title">${escapeHTML(entry.title || '無題')}</h4>
+              <div class="book-passage-meta-right">
+                <span class="book-passage-date">${formatBookDate(entry.date)}</span>
+                <button type="button" class="book-passage-remove-btn" title="從本章節移出">
+                  <i data-lucide="x"></i>
+                </button>
+              </div>
+            </div>
+            <p class="book-passage-excerpt">${escapeHTML(excerpt)}</p>
+            <div class="book-passage-footer">
+              <span class="book-passage-hints">${mediaHints}</span>
+              <span class="book-passage-readmore">閱讀全文 <i data-lucide="arrow-right"></i></span>
+            </div>
+          </div>
+        `;
+
+        passageEl.addEventListener('click', (e) => {
+          if (e.target.closest('.book-passage-remove-btn')) return;
+          openBookReader(chEntries, entryIdx, chapNum, ch.title);
+        });
+
+        passageEl.querySelector('.book-passage-remove-btn').addEventListener('click', async (e) => {
+          e.stopPropagation();
+          ch.entryIds = ch.entryIds.filter(id => String(id) !== String(entry.id));
+          await saveBookAnthology();
+          renderBookView();
+          showToast(`已將「${entry.title}」移出「${ch.title}」`, 'info');
+        });
+
+        passagesListEl.appendChild(passageEl);
+      });
+    }
+
+    // Bind chapter header actions
+    section.querySelector('[data-action="pick"]').addEventListener('click', () => openBookPickerModal(ch.id));
+    section.querySelector('[data-action="edit"]').addEventListener('click', () => editBookChapter(ch.id));
+    section.querySelector('[data-action="delete"]').addEventListener('click', () => deleteBookChapter(ch.id));
+    const upBtn = section.querySelector('[data-action="up"]');
+    if (upBtn) upBtn.addEventListener('click', () => moveBookChapter(chapIdx, -1));
+    const downBtn = section.querySelector('[data-action="down"]');
+    if (downBtn) downBtn.addEventListener('click', () => moveBookChapter(chapIdx, 1));
+
+    DOM.bookChaptersContainer.appendChild(section);
+  });
+
+  // 3. Render Uncollected Articles Pool (未編入散篇, also chronological oldest -> newest)
+  const uncollectedSection = document.createElement('section');
+  uncollectedSection.className = 'book-uncollected-section glass-panel';
+  uncollectedSection.id = 'book-uncollected-section';
+
+  const chapterOptionsHtml = chapters.map((c, idx) =>
+    `<option value="${escapeHTML(c.id)}">${toChineseChapterNum(idx)} · ${escapeHTML(c.title)}</option>`
+  ).join('');
+
+  uncollectedSection.innerHTML = `
+    <div class="book-chapter-header">
+      <div class="book-chapter-heading">
+        <span class="book-chapter-num">散篇拾遺</span>
+        <h3 class="book-chapter-title">尚未編入章節的文章（${uncollectedEntries.length}）</h3>
+        <p class="book-chapter-desc">依文章日期由舊至新順排。點擊可閱讀全文，或直接歸入合適的書冊章節。</p>
+      </div>
+    </div>
+    <div class="book-passages-list" id="book-uncollected-list"></div>
+  `;
+
+  const uncollectedListEl = uncollectedSection.querySelector('#book-uncollected-list');
+  if (uncollectedEntries.length === 0) {
+    uncollectedListEl.innerHTML = `
+      <div class="book-chapter-empty">
+        <span>${state.entries.length === 0 ? '目前尚無任何寫作紀錄。' : '太棒了！您的每一篇文章都已妥善編入文集章節。'}</span>
+      </div>
+    `;
+  } else {
+    uncollectedEntries.forEach((entry, idx) => {
+      const itemEl = document.createElement('article');
+      itemEl.className = 'book-passage-item';
+      const secNum = String(idx + 1).padStart(2, '0');
+      const excerpt = getEntryExcerpt(entry, 120);
+      const mediaHints = getEntryMediaSummary(entry);
+
+      const quickAssignHtml = chapters.length > 0
+        ? `<select class="book-uncollected-assign-select" title="快速歸入章節">
+             <option value="">＋ 歸入章節...</option>
+             ${chapterOptionsHtml}
+           </select>`
+        : '';
+
+      itemEl.innerHTML = `
+        <div class="book-passage-index">${secNum}</div>
+        <div class="book-passage-body">
+          <div class="book-passage-top">
+            <h4 class="book-passage-title">${escapeHTML(entry.title || '無題')}</h4>
+            <div class="book-passage-meta-right">
+              <span class="book-passage-date">${formatBookDate(entry.date)}</span>
+              ${quickAssignHtml}
+            </div>
+          </div>
+          <p class="book-passage-excerpt">${escapeHTML(excerpt)}</p>
+          <div class="book-passage-footer">
+            <span class="book-passage-hints">${mediaHints}</span>
+            <span class="book-passage-readmore">閱讀全文 <i data-lucide="arrow-right"></i></span>
+          </div>
+        </div>
+      `;
+
+      itemEl.addEventListener('click', (e) => {
+        if (e.target.closest('.book-uncollected-assign-select')) return;
+        openBookReader(uncollectedEntries, idx, '散篇拾遺', '未編入章節');
+      });
+
+      const selectEl = itemEl.querySelector('.book-uncollected-assign-select');
+      if (selectEl) {
+        selectEl.addEventListener('click', (e) => e.stopPropagation());
+        selectEl.addEventListener('change', async (e) => {
+          const targetChapId = e.target.value;
+          if (!targetChapId) return;
+          const targetChap = state.bookAnthology.chapters.find(c => c.id === targetChapId);
+          if (targetChap) {
+            const eid = String(entry.id);
+            if (!targetChap.entryIds.includes(eid)) {
+              targetChap.entryIds.push(eid);
+            }
+            await saveBookAnthology();
+            renderBookView();
+            showToast(`已收錄至「${targetChap.title}」`, 'success');
+          }
+        });
+      }
+
+      uncollectedListEl.appendChild(itemEl);
+    });
+  }
+
+  DOM.bookChaptersContainer.appendChild(uncollectedSection);
+  lucide.createIcons();
+}
+
+// Book Metadata & Chapter CRUD
+async function editBookMetadata() {
+  const newTitle = await showCustomPrompt('編輯文集書名', '例如：歲月拾遺、光陰散記...', state.bookAnthology.bookTitle);
+  if (newTitle === null) return;
+  const trimmedTitle = newTitle.trim();
+  if (!trimmedTitle) {
+    showToast('書名不能為空', 'error');
+    return;
+  }
+
+  const newSubtitle = await showCustomPrompt('編輯文集副標或序言（可留空）', '寫下這本文集的簡短導讀...', state.bookAnthology.bookSubtitle);
+  if (newSubtitle === null) return;
+
+  state.bookAnthology.bookTitle = trimmedTitle;
+  state.bookAnthology.bookSubtitle = newSubtitle.trim();
+  await saveBookAnthology();
+  renderBookView();
+  showToast('文集資訊已更新', 'success');
+}
+
+async function createBookChapter() {
+  const nextLabel = toChineseChapterNum(state.bookAnthology.chapters.length);
+  const title = await showCustomPrompt(`新增章節（${nextLabel}）`, '請輸入此章節的主題名稱，例如：家與記憶、獨行之路...', '');
+  if (title === null) return;
+  const trimmed = title.trim();
+  if (!trimmed) {
+    showToast('章節名稱不能為空', 'error');
+    return;
+  }
+
+  const desc = await showCustomPrompt('章節導語／引言（選填，可直接按確定略過）', '簡述這一輯想收錄怎樣脈絡的文章...', '');
+  if (desc === null) return;
+
+  const newChapter = {
+    id: `chap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    title: trimmed,
+    description: desc.trim(),
+    entryIds: []
+  };
+  state.bookAnthology.chapters.push(newChapter);
+  await saveBookAnthology();
+  renderBookView();
+  showToast(`已建立章節「${trimmed}」，現在可以挑選文章收錄！`, 'success');
+  openBookPickerModal(newChapter.id);
+}
+
+async function editBookChapter(chapterId) {
+  const ch = state.bookAnthology.chapters.find(c => c.id === chapterId);
+  if (!ch) return;
+
+  const newTitle = await showCustomPrompt('修改章節標題', '請輸入新的章節名稱', ch.title);
+  if (newTitle === null) return;
+  const trimmed = newTitle.trim();
+  if (!trimmed) {
+    showToast('章節名稱不能為空', 'error');
+    return;
+  }
+
+  const newDesc = await showCustomPrompt('修改章節導語（可留空）', '簡述此章節的文章主題脈絡...', ch.description || '');
+  if (newDesc === null) return;
+
+  ch.title = trimmed;
+  ch.description = newDesc.trim();
+  await saveBookAnthology();
+  renderBookView();
+  showToast('章節已更新', 'success');
+}
+
+async function moveBookChapter(index, delta) {
+  const targetIdx = index + delta;
+  if (targetIdx < 0 || targetIdx >= state.bookAnthology.chapters.length) return;
+  const arr = state.bookAnthology.chapters;
+  [arr[index], arr[targetIdx]] = [arr[targetIdx], arr[index]];
+  await saveBookAnthology();
+  renderBookView();
+}
+
+async function deleteBookChapter(chapterId) {
+  const idx = state.bookAnthology.chapters.findIndex(c => c.id === chapterId);
+  if (idx === -1) return;
+  const ch = state.bookAnthology.chapters[idx];
+  const confirmed = await showCustomConfirm(`確定要刪除章節「${ch.title}」嗎？\n（原日記文章完全不會被刪除，只會回到「未編入散篇」）`);
+  if (!confirmed) return;
+
+  state.bookAnthology.chapters.splice(idx, 1);
+  await saveBookAnthology();
+  renderBookView();
+  showToast(`已刪除章節「${ch.title}」`, 'info');
+}
+
+// Chapter Article Picker Modal (Pick by actual content & keywords, not category)
+function openBookPickerModal(chapterId) {
+  const ch = state.bookAnthology.chapters.find(c => c.id === chapterId);
+  if (!ch || !DOM.bookPickerModal) return;
+
+  state.bookPickerChapterId = chapterId;
+  state.bookPickerSelectedIds = new Set((ch.entryIds || []).map(id => String(id)));
+
+  if (DOM.bookPickerTitle) DOM.bookPickerTitle.textContent = `收錄文章至「${ch.title}」`;
+  if (DOM.bookPickerSearch) DOM.bookPickerSearch.value = '';
+  if (DOM.bookPickerOnlyUncollected) DOM.bookPickerOnlyUncollected.checked = false;
+
+  renderBookPickerList();
+  DOM.bookPickerModal.classList.remove('hidden');
+  lucide.createIcons();
+}
+
+function closeBookPickerModal() {
+  if (DOM.bookPickerModal) DOM.bookPickerModal.classList.add('hidden');
+  state.bookPickerChapterId = null;
+}
+
+function renderBookPickerList() {
+  if (!DOM.bookPickerList) return;
+  const keyword = (DOM.bookPickerSearch?.value || '').trim().toLowerCase();
+  const onlyUncollected = Boolean(DOM.bookPickerOnlyUncollected?.checked);
+
+  // Build map of entryId -> other chapter titles
+  const otherChapterMap = new Map();
+  state.bookAnthology.chapters.forEach((ch, idx) => {
+    if (ch.id === state.bookPickerChapterId) return;
+    const label = `${toChineseChapterNum(idx)} · ${ch.title}`;
+    (ch.entryIds || []).forEach(id => {
+      const key = String(id);
+      if (!otherChapterMap.has(key)) otherChapterMap.set(key, []);
+      otherChapterMap.get(key).push(label);
+    });
+  });
+
+  const chronologicalEntries = sortEntriesChronologically(state.entries);
+  const filtered = chronologicalEntries.filter(entry => {
+    const eid = String(entry.id);
+    const isSelectedHere = state.bookPickerSelectedIds.has(eid);
+    const inOther = otherChapterMap.has(eid);
+
+    if (onlyUncollected && inOther && !isSelectedHere) return false;
+
+    if (keyword) {
+      const titleText = (entry.title || '').toLowerCase();
+      const bodyText = getEntryPlainText(entry).toLowerCase();
+      const tagsText = (entry.tags || []).join(' ').toLowerCase();
+      return titleText.includes(keyword) || bodyText.includes(keyword) || tagsText.includes(keyword);
+    }
+    return true;
+  });
+
+  if (DOM.bookPickerSelectedCount) {
+    DOM.bookPickerSelectedCount.textContent = `已選 ${state.bookPickerSelectedIds.size} 篇`;
+  }
+
+  if (filtered.length === 0) {
+    DOM.bookPickerList.innerHTML = `<div class="book-chapter-empty">找不到符合條件的文章</div>`;
+    return;
+  }
+
+  DOM.bookPickerList.innerHTML = '';
+  filtered.forEach(entry => {
+    const eid = String(entry.id);
+    const checked = state.bookPickerSelectedIds.has(eid);
+    const otherChapters = otherChapterMap.get(eid) || [];
+    const excerpt = getEntryExcerpt(entry, 95);
+
+    const row = document.createElement('label');
+    row.className = `book-picker-row ${checked ? 'selected' : ''}`;
+    row.innerHTML = `
+      <input type="checkbox" ${checked ? 'checked' : ''}>
+      <div class="book-picker-row-content">
+        <div class="book-picker-row-header">
+          <span class="book-picker-row-title">${escapeHTML(entry.title || '無題')}</span>
+          <span class="book-picker-row-date">${formatBookDate(entry.date)}</span>
+        </div>
+        <p class="book-picker-row-excerpt">${escapeHTML(excerpt)}</p>
+        ${otherChapters.length > 0 ? `<span class="book-picker-row-badge">另收錄於：${escapeHTML(otherChapters.join('、'))}</span>` : ''}
+      </div>
+    `;
+
+    const cb = row.querySelector('input[type="checkbox"]');
+    cb.addEventListener('change', () => {
+      if (cb.checked) {
+        state.bookPickerSelectedIds.add(eid);
+        row.classList.add('selected');
+      } else {
+        state.bookPickerSelectedIds.delete(eid);
+        row.classList.remove('selected');
+      }
+      if (DOM.bookPickerSelectedCount) {
+        DOM.bookPickerSelectedCount.textContent = `已選 ${state.bookPickerSelectedIds.size} 篇`;
+      }
+    });
+
+    DOM.bookPickerList.appendChild(row);
+  });
+}
+
+async function saveBookPickerSelection() {
+  const ch = state.bookAnthology.chapters.find(c => c.id === state.bookPickerChapterId);
+  if (!ch) return;
+
+  ch.entryIds = Array.from(state.bookPickerSelectedIds);
+  await saveBookAnthology();
+  closeBookPickerModal();
+  renderBookView();
+  showToast(`已更新「${ch.title}」，共收錄 ${ch.entryIds.length} 篇文章`, 'success');
+}
+
+// ==========================================================================
+// Smart Content-Based Clustering (純粹依文章內文詞彙相似度梳理，不使用文章分類)
+// ==========================================================================
+
+const ZH_STOPWORDS = new Set([
+  '我們', '你們', '他們', '自己', '一個', '這個', '那個', '沒有', '可以', '因為',
+  '所以', '但是', '如果', '就是', '還是', '已經', '時候', '真的', '覺得', '其實',
+  '現在', '今天', '昨天', '明天', '一直', '一起', '一樣', '一下', '一些', '一點',
+  '什麼', '怎麼', '這樣', '那樣', '這裡', '那裡', '非常', '比較', '可能', '應該',
+  '知道', '希望', '喜歡', '開始', '覺得', '好像', '只是', '不過', '而且', '或者',
+  '雖然', '然後', '之後', '之前', '發現', '感覺', '東西', '事情', '地方', '大家',
+  '所有', '每個', '很多', '不會', '不要', '不能', '不是', '也是', '都是', '還是',
+  '為了', '關於', '透過', '看到', '聽到', '想到', '來到', '回到', '走出', '成為',
+  '讓人', '令人', '似乎', '大概', '或許', '突然', '終於', '原來', '依然', '仍然'
+]);
+
+function extractContentTerms(entry) {
+  const title = (entry.title || '').trim();
+  const body = getEntryPlainText(entry);
+  const tags = (entry.tags || []).map(t => String(t).trim().toLowerCase());
+  const termFreq = new Map();
+
+  const addTerm = (term, weight) => {
+    if (!term || term.length < 2) return;
+    if (ZH_STOPWORDS.has(term)) return;
+    termFreq.set(term, (termFreq.get(term) || 0) + weight);
+  };
+
+  const tokenizeText = (text, weightMultiplier) => {
+    // Extract continuous Chinese runs -> bigrams & trigrams
+    const zhRuns = text.match(/[\u4e00-\u9fff]{2,}/g) || [];
+    zhRuns.forEach(run => {
+      if (run.length <= 4 && !ZH_STOPWORDS.has(run)) {
+        addTerm(run, 1.4 * weightMultiplier);
+      }
+      for (let i = 0; i <= run.length - 2; i++) {
+        const bi = run.slice(i, i + 2);
+        if (!ZH_STOPWORDS.has(bi)) addTerm(bi, 1 * weightMultiplier);
+      }
+      for (let i = 0; i <= run.length - 3; i++) {
+        const tri = run.slice(i, i + 3);
+        if (!ZH_STOPWORDS.has(tri)) addTerm(tri, 0.75 * weightMultiplier);
+      }
+    });
+
+    // Extract English words >= 3 chars
+    const enWords = text.toLowerCase().match(/[a-z]{3,}/g) || [];
+    enWords.forEach(w => addTerm(w, 1.2 * weightMultiplier));
+  };
+
+  tokenizeText(title, 2.2);
+  tokenizeText(body, 1.0);
+  // Subtle boost for #tags (NOT category!)
+  tags.forEach(t => {
+    if (t.length >= 2) addTerm(t, 1.8);
+  });
+
+  return termFreq;
+}
+
+function analyzeContentClusters(entries) {
+  const sorted = sortEntriesChronologically(entries);
+  if (sorted.length === 0) return [];
+
+  const docs = sorted.map(entry => ({
+    entry,
+    tf: extractContentTerms(entry)
+  }));
+
+  // Compute Document Frequency (DF) & TF-IDF vectors
+  const df = new Map();
+  docs.forEach(d => {
+    d.tf.forEach((_, term) => {
+      df.set(term, (df.get(term) || 0) + 1);
+    });
+  });
+
+  const N = docs.length;
+  const vectors = docs.map(d => {
+    const vec = new Map();
+    let normSq = 0;
+    d.tf.forEach((freq, term) => {
+      const idf = Math.log((N + 1) / ((df.get(term) || 1) + 0.5)) + 1;
+      const val = freq * idf;
+      vec.set(term, val);
+      normSq += val * val;
+    });
+    return { vec, norm: Math.sqrt(normSq) || 1 };
+  });
+
+  const cosineSim = (i, j) => {
+    const a = vectors[i];
+    const b = vectors[j];
+    let dot = 0;
+    const [small, large] = a.vec.size < b.vec.size ? [a.vec, b.vec] : [b.vec, a.vec];
+    small.forEach((val, term) => {
+      const other = large.get(term);
+      if (other) dot += val * other;
+    });
+    return dot / (a.norm * b.norm);
+  };
+
+  // Greedy content-similarity clustering
+  const assigned = new Set();
+  const rawClusters = [];
+
+  for (let i = 0; i < docs.length; i++) {
+    if (assigned.has(i)) continue;
+    const members = [i];
+    assigned.add(i);
+
+    for (let j = i + 1; j < docs.length; j++) {
+      if (assigned.has(j)) continue;
+      // Check similarity against seed and existing cluster members
+      let bestSim = 0;
+      for (const m of members) {
+        const s = cosineSim(m, j);
+        if (s > bestSim) bestSim = s;
+      }
+      if (bestSim >= 0.085) {
+        members.push(j);
+        assigned.add(j);
+      }
+    }
+    rawClusters.push(members);
+  }
+
+  // Separate multi-article thematic clusters from truly standalone singletons
+  const thematicClusters = [];
+  const singletons = [];
+
+  rawClusters.forEach(members => {
+    if (members.length >= 2) {
+      thematicClusters.push(members);
+    } else {
+      singletons.push(members[0]);
+    }
+  });
+
+  // Extract representative keywords for each cluster
+  const buildClusterProposal = (memberIndices, fallbackTitle) => {
+    const combinedScores = new Map();
+    const docCoverage = new Map();
+
+    memberIndices.forEach(idx => {
+      vectors[idx].vec.forEach((score, term) => {
+        combinedScores.set(term, (combinedScores.get(term) || 0) + score);
+        docCoverage.set(term, (docCoverage.get(term) || 0) + 1);
+      });
+    });
+
+    // Prefer terms appearing across >=2 docs inside this cluster
+    const rankedTerms = Array.from(combinedScores.entries())
+      .map(([term, score]) => {
+        const cov = docCoverage.get(term) || 1;
+        const multiBonus = memberIndices.length > 1 && cov >= 2 ? 2.5 : 1;
+        return { term, score: score * multiBonus };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    // Filter overlapping substrings so keywords read cleanly (avoid both "母親" and "的母親")
+    const pickedKeywords = [];
+    for (const item of rankedTerms) {
+      if (pickedKeywords.length >= 3) break;
+      const overlaps = pickedKeywords.some(k => k.includes(item.term) || item.term.includes(k));
+      if (!overlaps) pickedKeywords.push(item.term);
+    }
+
+    const clusterEntries = sortEntriesChronologically(memberIndices.map(idx => docs[idx].entry));
+    const title = pickedKeywords.length > 0
+      ? `關於「${pickedKeywords.slice(0, 2).join('・')}」`
+      : fallbackTitle;
+
+    return {
+      title,
+      keywords: pickedKeywords,
+      entries: clusterEntries
+    };
+  };
+
+  const proposals = thematicClusters.map((members, idx) =>
+    buildClusterProposal(members, `內容脈絡 ${idx + 1}`)
+  );
+
+  if (singletons.length > 0) {
+    if (proposals.length === 0) {
+      // No strong overlap found — present one clean chronological draft chapter
+      proposals.push(buildClusterProposal(singletons, '時光隨筆輯'));
+    } else {
+      proposals.push({
+        title: '獨白與拾遺',
+        keywords: ['獨立篇章'],
+        entries: sortEntriesChronologically(singletons.map(idx => docs[idx].entry))
+      });
+    }
+  }
+
+  return proposals;
+}
+
+function openSmartClusterModal() {
+  if (!DOM.bookClusterModal || !DOM.bookClusterPreview) return;
+
+  if (state.entries.length === 0) {
+    showToast('目前還沒有任何文章可以梳理喔！', 'info');
+    return;
+  }
+
+  const collectedIds = getAllCollectedEntryIdSet();
+  const uncollected = state.entries.filter(e => !collectedIds.has(String(e.id)));
+  const targetEntries = uncollected.length > 0 ? uncollected : state.entries;
+
+  const proposals = analyzeContentClusters(targetEntries);
+  state.bookClusterProposals = proposals;
+
+  DOM.bookClusterPreview.innerHTML = '';
+
+  if (uncollected.length === 0 && state.bookAnthology.chapters.length > 0) {
+    const note = document.createElement('p');
+    note.style.cssText = 'font-size: 0.82rem; color: var(--accent-primary); margin-bottom: 0.25rem;';
+    note.textContent = '※ 所有文章皆已編入章節，以下為對全站文章重新依內文分析出的新章節建議（套用將新增為新章節，不會覆蓋既有章節）。';
+    DOM.bookClusterPreview.appendChild(note);
+  }
+
+  proposals.forEach((prop, idx) => {
+    const card = document.createElement('div');
+    card.className = 'cluster-preview-card';
+    const kwText = prop.keywords.length > 0 ? `共同內文脈絡：${prop.keywords.join('、')}` : '依時間順排整理';
+
+    card.innerHTML = `
+      <div class="cluster-preview-head">
+        <span class="book-chapter-num" style="flex-shrink:0;">建議 ${idx + 1}</span>
+        <input type="text" class="cluster-preview-title-input" data-cluster-idx="${idx}" value="${escapeHTML(prop.title)}" placeholder="輸入章節標題">
+      </div>
+      <div class="cluster-preview-keywords">${escapeHTML(kwText)}（共 ${prop.entries.length} 篇，依日期順排）</div>
+      <div class="cluster-preview-entries">
+        ${prop.entries.map(e => `
+          <div class="cluster-preview-entry">
+            <span>${escapeHTML(e.title || '無題')}</span>
+            <span style="color: var(--text-muted); flex-shrink:0;">${formatBookDate(e.date)}</span>
+          </div>
+        `).join('')}
+      </div>
+    `;
+    DOM.bookClusterPreview.appendChild(card);
+  });
+
+  DOM.bookClusterModal.classList.remove('hidden');
+  lucide.createIcons();
+}
+
+function closeSmartClusterModal() {
+  if (DOM.bookClusterModal) DOM.bookClusterModal.classList.add('hidden');
+}
+
+async function applySmartClusterProposals() {
+  if (!state.bookClusterProposals || state.bookClusterProposals.length === 0) {
+    closeSmartClusterModal();
+    return;
+  }
+
+  const inputs = DOM.bookClusterPreview.querySelectorAll('.cluster-preview-title-input');
+  inputs.forEach(input => {
+    const idx = Number(input.getAttribute('data-cluster-idx'));
+    if (state.bookClusterProposals[idx]) {
+      const val = input.value.trim();
+      if (val) state.bookClusterProposals[idx].title = val;
+    }
+  });
+
+  state.bookClusterProposals.forEach((prop, i) => {
+    state.bookAnthology.chapters.push({
+      id: `chap_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 5)}`,
+      title: prop.title,
+      description: prop.keywords.length > 0 && prop.keywords[0] !== '獨立篇章'
+        ? `核心脈絡：${prop.keywords.join('・')}`
+        : '',
+      entryIds: prop.entries.map(e => String(e.id))
+    });
+  });
+
+  await saveBookAnthology();
+  closeSmartClusterModal();
+  renderBookView();
+  showToast(`已依文章內容建立 ${state.bookClusterProposals.length} 個章節！`, 'success');
+}
+
+// ==========================================================================
+// Full-Article Literary Book Reader (點擊進入全文閱讀模式)
+// ==========================================================================
+
+function renderEntryFullBlocksHtml(entry) {
+  const blocks = Array.isArray(entry.blocks) ? entry.blocks : [];
+  if (blocks.length > 0) {
+    return blocks.map(block => {
+      if (block.type === 'text') {
+        return `<p class="card-block-text">${escapeHTML(block.value || '')}</p>`;
+      } else if (block.type === 'image') {
+        const imgUrl = block.imageBlob ? URL.createObjectURL(block.imageBlob) : block.imagePath;
+        if (imgUrl) {
+          return `
+            <div class="card-block-image">
+              <img src="${imgUrl}" alt="附圖" loading="lazy">
+              ${block.caption ? `<div class="card-block-caption">${escapeHTML(block.caption)}</div>` : ''}
+            </div>
+          `;
+        }
+      } else if (block.type === 'video') {
+        const vidUrl = block.videoBlob ? URL.createObjectURL(block.videoBlob) : block.videoPath;
+        if (vidUrl) {
+          return `
+            <div class="card-block-video">
+              <video src="${vidUrl}" controls preload="metadata"></video>
+              ${block.caption ? `<div class="card-block-caption">${escapeHTML(block.caption)}</div>` : ''}
+            </div>
+          `;
+        }
+      } else if (block.type === 'audio') {
+        const audioUrl = block.audioBlob ? URL.createObjectURL(block.audioBlob) : block.audioPath;
+        if (audioUrl) {
+          return `
+            <div class="card-block-audio">
+              <div class="custom-mini-player" data-audio-src="${audioUrl}">
+                <button type="button" class="mini-play-btn timeline-play-btn">
+                  <i data-lucide="play" class="timeline-play-icon"></i>
+                </button>
+                <div class="progress-bar-slider timeline-progress-slider">
+                  <div class="progress-fill timeline-progress-fill"></div>
+                </div>
+                <span class="player-time-display timeline-time-display">0:00 / 0:00</span>
+                <audio class="timeline-audio-element" src="${audioUrl}"></audio>
+              </div>
+            </div>
+          `;
+        }
+      } else if (block.type === 'link' && block.url) {
+        const embedUrl = getYouTubeEmbedUrl(block.url);
+        if (embedUrl) {
+          const match = block.url.match(/^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/);
+          const videoId = match ? match[2] : '';
+          const thumbUrl = videoId ? `https://img.youtube.com/vi/${videoId}/hqdefault.jpg` : '';
+          return `
+            <div class="card-block-youtube" data-video-url="${escapeHTML(block.url)}" data-embed-url="${embedUrl}">
+              <div class="youtube-preview-card" style="background-image: url('${thumbUrl}');" onclick="playYouTubeVideo(this, event)">
+                <div class="youtube-overlay">
+                  <div class="youtube-play-btn">
+                    <i data-lucide="play" style="fill: #fff;"></i>
+                  </div>
+                  <div class="youtube-title-banner">
+                    <span class="youtube-tag">YouTube</span>
+                    <span class="youtube-card-title">${escapeHTML(block.title || '在 YouTube 上觀看影片')}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+        }
+        const displayTitle = block.title || block.url;
+        const descText = block.description || '點擊以開啟外部連結';
+        const hasImg = block.image ? `<div class="bookmark-img-box"><img src="${escapeHTML(block.image)}" alt="預覽圖" loading="lazy"></div>` : '';
+        return `
+          <div class="card-block-link">
+            <a href="${escapeHTML(block.url)}" target="_blank" rel="noopener noreferrer" class="bookmark-card">
+              <div class="bookmark-content">
+                <div class="bookmark-title">${escapeHTML(displayTitle)}</div>
+                <div class="bookmark-desc">${escapeHTML(descText)}</div>
+                <div class="bookmark-url-wrapper">
+                  <i data-lucide="link"></i>
+                  <span class="bookmark-url">${escapeHTML(block.url)}</span>
+                </div>
+              </div>
+              ${hasImg}
+            </a>
+          </div>
+        `;
+      }
+      return '';
+    }).join('');
+  }
+
+  let fallbackHtml = `<p class="card-block-text">${escapeHTML(entry.content || '')}</p>`;
+  const imgUrl = entry.imageBlob ? URL.createObjectURL(entry.imageBlob) : entry.imagePath;
+  if (imgUrl) {
+    fallbackHtml += `<div class="card-block-image"><img src="${imgUrl}" alt="附圖" loading="lazy"></div>`;
+  }
+  const audioUrl = entry.audioBlob ? URL.createObjectURL(entry.audioBlob) : entry.audioPath;
+  if (audioUrl) {
+    fallbackHtml += `
+      <div class="card-block-audio">
+        <div class="custom-mini-player" data-audio-src="${audioUrl}">
+          <button type="button" class="mini-play-btn timeline-play-btn">
+            <i data-lucide="play" class="timeline-play-icon"></i>
+          </button>
+          <div class="progress-bar-slider timeline-progress-slider">
+            <div class="progress-fill timeline-progress-fill"></div>
+          </div>
+          <span class="player-time-display timeline-time-display">0:00 / 0:00</span>
+          <audio class="timeline-audio-element" src="${audioUrl}"></audio>
+        </div>
+      </div>
+    `;
+  }
+  return fallbackHtml;
+}
+
+function openBookReader(entries, index, chapterLabel, chapterTitle) {
+  if (!DOM.bookReaderModal || !entries || !entries[index]) return;
+  state.bookReaderContext = {
+    entries,
+    currentIndex: index,
+    chapterLabel,
+    chapterTitle
+  };
+  renderBookReaderPage();
+  DOM.bookReaderModal.classList.remove('hidden');
+  const paper = DOM.bookReaderModal.querySelector('.book-reader-paper');
+  if (paper) paper.scrollTop = 0;
+}
+
+function closeBookReader() {
+  if (!DOM.bookReaderModal) return;
+  // Pause any audio playing inside the reader
+  DOM.bookReaderModal.querySelectorAll('audio').forEach(a => a.pause());
+  DOM.bookReaderModal.classList.add('hidden');
+  state.bookReaderContext = null;
+}
+
+function renderBookReaderPage() {
+  const ctx = state.bookReaderContext;
+  if (!ctx || !DOM.bookReaderArticle || !DOM.bookReaderNav) return;
+
+  const entry = ctx.entries[ctx.currentIndex];
+  if (!entry) return;
+
+  const secNum = String(ctx.currentIndex + 1).padStart(2, '0');
+  if (DOM.bookReaderBreadcrumb) {
+    DOM.bookReaderBreadcrumb.textContent = `${ctx.chapterLabel} · ${ctx.chapterTitle} · 第 ${secNum} 篇`;
+  }
+
+  const dateObj = new Date(entry.date);
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const weekday = !isNaN(dateObj.getTime()) ? weekdays[dateObj.getDay()] : '';
+
+  let locationHtml = '';
+  if (entry.location) {
+    let locText = entry.location.trim().replace(/^(📍\s*)+/, '');
+    if (locText) {
+      locationHtml = `<span class="reader-article-location">📍 ${escapeHTML(locText)}</span>`;
+    }
+  }
+
+  const moods = entry.moods || (entry.mood ? [entry.mood] : []);
+  const moodsHtml = moods.map(m => {
+    const details = getMoodDetails(m);
+    return `<span class="diary-mood-tag ${details.class}"><span>${details.emoji}</span><span>${escapeHTML(details.label)}</span></span>`;
+  }).join('');
+
+  const tagsHtml = (entry.tags || []).map(tag => `<span class="diary-tag-item">#${escapeHTML(tag)}</span>`).join(' ');
+
+  const fullContentHtml = renderEntryFullBlocksHtml(entry);
+
+  DOM.bookReaderArticle.innerHTML = `
+    <header class="reader-article-header">
+      <span class="reader-article-date">${formatBookDate(entry.date)}${weekday ? ` · ${weekday}` : ''}</span>
+      <h1 class="reader-article-title">${escapeHTML(entry.title || '無題')}</h1>
+      ${locationHtml}
+    </header>
+    <div class="reader-article-content">
+      ${fullContentHtml}
+    </div>
+    <footer class="reader-article-footer-meta">
+      <div class="diary-mood-badges" style="display: flex; gap: 0.35rem; flex-wrap: wrap;">${moodsHtml}</div>
+      <div class="diary-tags-list" style="margin-top: 0;">${tagsHtml}</div>
+    </footer>
+  `;
+
+  // Bind audio players inside reader
+  DOM.bookReaderArticle.querySelectorAll('.custom-mini-player').forEach(playerEl => {
+    setupTimelineAudioPlayer(playerEl);
+  });
+
+  // Render Previous / Next chapter passage navigation
+  const prevEntry = ctx.currentIndex > 0 ? ctx.entries[ctx.currentIndex - 1] : null;
+  const nextEntry = ctx.currentIndex < ctx.entries.length - 1 ? ctx.entries[ctx.currentIndex + 1] : null;
+
+  DOM.bookReaderNav.innerHTML = `
+    <button type="button" class="reader-nav-btn" id="reader-prev-btn" ${prevEntry ? '' : 'disabled'}>
+      <i data-lucide="arrow-left"></i>
+      <span>${prevEntry ? `上一篇：${escapeHTML(prevEntry.title || '無題')}` : '已是本章首篇'}</span>
+    </button>
+    <button type="button" class="reader-nav-btn" id="reader-next-btn" ${nextEntry ? '' : 'disabled'}>
+      <span>${nextEntry ? `下一篇：${escapeHTML(nextEntry.title || '無題')}` : '已是本章末篇'}</span>
+      <i data-lucide="arrow-right"></i>
+    </button>
+  `;
+
+  const prevBtn = DOM.bookReaderNav.querySelector('#reader-prev-btn');
+  const nextBtn = DOM.bookReaderNav.querySelector('#reader-next-btn');
+  if (prevBtn && prevEntry) {
+    prevBtn.addEventListener('click', () => {
+      DOM.bookReaderModal.querySelectorAll('audio').forEach(a => a.pause());
+      ctx.currentIndex -= 1;
+      renderBookReaderPage();
+      const paper = DOM.bookReaderModal.querySelector('.book-reader-paper');
+      if (paper) paper.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }
+  if (nextBtn && nextEntry) {
+    nextBtn.addEventListener('click', () => {
+      DOM.bookReaderModal.querySelectorAll('audio').forEach(a => a.pause());
+      ctx.currentIndex += 1;
+      renderBookReaderPage();
+      const paper = DOM.bookReaderModal.querySelector('.book-reader-paper');
+      if (paper) paper.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }
+
+  lucide.createIcons();
+}
+
+// Export Curated Book as a Clean Chronological Manuscript (.txt)
+function exportBookManuscript() {
+  const { bookTitle, bookSubtitle, chapters } = state.bookAnthology;
+  if (chapters.length === 0) {
+    showToast('請先建立並收錄章節文章，即可匯出成書書稿！', 'info');
+    return;
+  }
+
+  const lines = [];
+  lines.push(`《${bookTitle}》`);
+  if (bookSubtitle) lines.push(bookSubtitle);
+  lines.push(`匯出日期：${new Date().toISOString().split('T')[0]}`);
+  lines.push('');
+  lines.push('========================================');
+  lines.push('目　錄');
+  lines.push('========================================');
+
+  chapters.forEach((ch, idx) => {
+    const chEntries = getEntriesByIdsChronological(ch.entryIds);
+    lines.push(`${toChineseChapterNum(idx)}　${ch.title}（${chEntries.length} 篇）`);
+    chEntries.forEach((e, eIdx) => {
+      lines.push(`  ${String(eIdx + 1).padStart(2, '0')}. ${e.title || '無題'}（${formatBookDate(e.date)}）`);
+    });
+  });
+
+  chapters.forEach((ch, idx) => {
+    const chEntries = getEntriesByIdsChronological(ch.entryIds);
+    lines.push('');
+    lines.push('');
+    lines.push('========================================');
+    lines.push(`${toChineseChapterNum(idx)}：${ch.title}`);
+    if (ch.description) lines.push(ch.description);
+    lines.push('========================================');
+
+    chEntries.forEach((e, eIdx) => {
+      lines.push('');
+      lines.push(`【${String(eIdx + 1).padStart(2, '0')}】${e.title || '無題'}`);
+      lines.push(`日期：${formatBookDate(e.date)}${e.location ? ` · ${e.location.replace(/^(📍\s*)+/, '')}` : ''}`);
+      lines.push('----------------------------------------');
+      lines.push(getEntryPlainText(e) || '（無純文字內容）');
+      lines.push('');
+    });
+  });
+
+  const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${bookTitle}_成書書稿_${new Date().toISOString().split('T')[0]}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+    a.remove();
+  }, 100);
+  showToast('成書書稿已匯出！', 'success');
 }

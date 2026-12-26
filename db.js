@@ -228,8 +228,8 @@ export async function getStats() {
   // Category counts
   const categoryStats = {};
 
-  // Collect all unique tags
-  const tagsSet = new Set();
+  // Collect tag frequencies to surface Top 5 most frequent tags
+  const tagCounts = {};
 
   // Dates for streak calculation (sorted descending)
   const dates = [];
@@ -245,11 +245,21 @@ export async function getStats() {
     const cat = entry.category || '生活隨筆';
     categoryStats[cat] = (categoryStats[cat] || 0) + 1;
 
-    (entry.tags || []).forEach(t => tagsSet.add(t));
+    (entry.tags || []).forEach(t => {
+      const normalized = String(t).trim().toLowerCase().replace(/^[#＃]/, '');
+      if (normalized) {
+        tagCounts[normalized] = (tagCounts[normalized] || 0) + 1;
+      }
+    });
     if (entry.date) {
       dates.push(entry.date);
     }
   });
+
+  const topTags = Object.entries(tagCounts)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-Hant'))
+    .slice(0, 5)
+    .map(([tag, count]) => ({ tag, count }));
 
   // Calculate Streak
   let streak = 0;
@@ -280,6 +290,7 @@ export async function getStats() {
     streak,
     moodStats,
     categoryStats,
-    tags: Array.from(tagsSet).sort()
+    tags: topTags.map(t => t.tag),
+    topTags
   };
 }

@@ -89,7 +89,7 @@
   <script src="supabase.js" defer></script>
   
   <!-- Stylesheet -->
-  <link rel="stylesheet" href="index.css?v=32">
+  <link rel="stylesheet" href="index.css?v=33">
 </head>
 <body>
   <div class="app-background">
@@ -100,9 +100,23 @@
   <div class="app-container">
     <!-- Header -->
     <header class="app-header glass-panel animate-fade-in">
-      <div class="header-logo">
-        <i data-lucide="sparkles" class="logo-icon"></i>
-        <h1>AuraWrite</h1>
+      <div class="header-left-group">
+        <div class="header-logo">
+          <i data-lucide="feather" class="logo-icon"></i>
+          <h1>AuraWrite</h1>
+        </div>
+
+        <!-- View Switcher: Journal vs Book Anthology -->
+        <nav class="view-switcher" aria-label="切換介面">
+          <button type="button" id="nav-journal-btn" class="view-tab active" data-view="journal">
+            <i data-lucide="notebook-pen"></i>
+            <span>日誌空間</span>
+          </button>
+          <button type="button" id="nav-book-btn" class="view-tab" data-view="book">
+            <i data-lucide="book-open"></i>
+            <span>成書文集</span>
+          </button>
+        </nav>
       </div>
       
       <div class="header-actions">
@@ -128,8 +142,8 @@
       </div>
     </header>
 
-    <!-- Main Content Grid -->
-    <main class="app-main">
+    <!-- Main Content Grid (Journal View) -->
+    <main class="app-main" id="journal-view">
       <!-- Sidebar / Statistics -->
       <aside class="app-sidebar animate-slide-in-left">
         <div class="sidebar-widget glass-panel">
@@ -174,8 +188,8 @@
       <!-- Writing Feed & Dashboard -->
       <section class="app-feed animate-slide-in-right">
         <!-- Mobile Writing Button (Visible only on mobile screen) -->
-        <button id="write-btn-mobile" class="primary-btn glow-btn mobile-only-write-btn" style="width: 100%; height: 50px; border-radius: 14px; font-size: 1.05rem; font-weight: 700; margin-bottom: 1.25rem; display: none; justify-content: center; align-items: center; gap: 0.6rem; background: linear-gradient(135deg, var(--accent-primary) 0%, #a78bfa 100%); box-shadow: 0 4px 15px var(--accent-glow); border: none; color: #ffffff; cursor: pointer;">
-          <i data-lucide="feather" style="width: 20px; height: 20px;"></i>
+        <button id="write-btn-mobile" class="primary-btn mobile-only-write-btn" style="width: 100%; height: 48px; border-radius: 12px; font-size: 0.98rem; font-weight: 600; margin-bottom: 1.25rem; display: none; justify-content: center; align-items: center; gap: 0.6rem;">
+          <i data-lucide="feather" style="width: 18px; height: 18px;"></i>
           <span>開始書寫今天...</span>
         </button>
         
@@ -199,7 +213,7 @@
           </div>
           
           <div class="filter-tags-container" style="margin-top: 0.75rem;">
-            <span class="filter-label">熱門標籤：</span>
+            <span class="filter-label">常用標籤（前五）：</span>
             <div class="tag-chips" id="filter-tag-chips">
               <button class="tag-chip active" data-tag="all">全部</button>
             </div>
@@ -218,6 +232,74 @@
           <!-- Diary Cards will be loaded dynamically here -->
         </div>
       </section>
+    </main>
+
+    <!-- Book Anthology View (依文章內容梳理・成書章節介面) -->
+    <main class="book-view hidden animate-fade-in" id="book-view">
+      <!-- Book Cover / Masthead -->
+      <section class="book-masthead glass-panel">
+        <div class="book-masthead-top">
+          <span class="book-eyebrow">ANTHOLOGY · 依文脈梳理成冊</span>
+          <button type="button" id="book-back-btn" class="book-link-btn">
+            <i data-lucide="arrow-left"></i>
+            <span>返回日誌空間</span>
+          </button>
+        </div>
+
+        <div class="book-title-block">
+          <div class="book-title-row">
+            <h2 id="book-main-title" class="book-main-title">歲月拾遺・個人文集</h2>
+            <button type="button" id="edit-book-meta-btn" class="book-icon-subtle" title="編輯書名與副標">
+              <i data-lucide="pencil"></i>
+            </button>
+          </div>
+          <p id="book-main-subtitle" class="book-main-subtitle">不以當下情緒分類，而是依文章內容脈絡梳理，依日期順排成書。</p>
+          <div id="book-meta-stats" class="book-meta-stats">
+            <!-- Dynamically updated: 共 X 輯 · 收錄 Y 篇 · 未編入 Z 篇 -->
+          </div>
+        </div>
+
+        <div class="book-toolbar">
+          <button type="button" id="book-add-chapter-btn" class="primary-btn">
+            <i data-lucide="plus"></i>
+            <span>新增章節</span>
+          </button>
+          <button type="button" id="book-smart-cluster-btn" class="secondary-btn book-toolbar-btn">
+            <i data-lucide="sparkles"></i>
+            <span>依內容智慧梳理</span>
+          </button>
+          <button type="button" id="book-export-manuscript-btn" class="secondary-btn book-toolbar-btn">
+            <i data-lucide="book-down"></i>
+            <span>匯出書稿</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Book Body: Table of Contents + Chapters Manuscript -->
+      <div class="book-layout">
+        <!-- Left: Table of Contents (目錄) -->
+        <aside class="book-toc-sidebar">
+          <div class="book-toc-card glass-panel">
+            <div class="book-toc-header">
+              <span class="book-toc-label">目　錄</span>
+              <span class="book-toc-sub">CONTENTS</span>
+            </div>
+            <div id="book-toc-list" class="book-toc-list">
+              <!-- Dynamically rendered chapter TOC links -->
+            </div>
+            <div class="book-toc-divider"></div>
+            <button type="button" id="book-toc-uncollected-btn" class="book-toc-item book-toc-uncollected">
+              <span class="toc-item-title">未編入散篇</span>
+              <span id="book-uncollected-count" class="toc-item-count">0</span>
+            </button>
+          </div>
+        </aside>
+
+        <!-- Right: Chapters & Sections (章節與文章段落) -->
+        <section class="book-manuscript" id="book-chapters-container">
+          <!-- Dynamically rendered chapters, chronological excerpts, and uncollected pool -->
+        </section>
+      </div>
     </main>
   </div>
 
@@ -460,10 +542,96 @@
     </div>
   </div>
 
+  <!-- Book Chapter Article Picker Modal (從文章內容挑選收錄至章節) -->
+  <div class="modal-overlay hidden" id="book-picker-modal" style="z-index: 190;">
+    <div class="modal-content glass-panel book-modal-card" style="max-width: 640px;">
+      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 0.85rem;">
+        <div>
+          <h2 id="book-picker-title" style="margin: 0; font-family: var(--font-title); font-size: 1.3rem;">收錄文章至章節</h2>
+          <p id="book-picker-subtitle" style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;">依實際內文挑選主題一致的文章，收錄後將自動依日期由舊至新順排。</p>
+        </div>
+        <button type="button" class="icon-btn" id="book-picker-close"><i data-lucide="x"></i></button>
+      </div>
+      <div class="modal-body" style="padding: 1rem 0 0 0;">
+        <div class="book-picker-controls">
+          <div class="search-bar-container" style="flex: 1;">
+            <i data-lucide="search" class="search-icon"></i>
+            <input type="text" id="book-picker-search" placeholder="輸入內文關鍵字篩選相關文章...">
+          </div>
+          <label class="book-picker-filter-toggle">
+            <input type="checkbox" id="book-picker-only-uncollected">
+            <span>只看未編入</span>
+          </label>
+        </div>
+        <div id="book-picker-list" class="book-picker-list">
+          <!-- Dynamically rendered entries with excerpts and checkboxes -->
+        </div>
+        <div class="book-modal-footer">
+          <span id="book-picker-selected-count" class="book-picker-count">已選 0 篇</span>
+          <div style="display: flex; gap: 0.6rem;">
+            <button type="button" id="book-picker-cancel" class="secondary-btn">取消</button>
+            <button type="button" id="book-picker-save" class="primary-btn">儲存收錄</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Smart Content Clustering Preview Modal (依文章內容智慧梳理) -->
+  <div class="modal-overlay hidden" id="book-cluster-modal" style="z-index: 192;">
+    <div class="modal-content glass-panel book-modal-card" style="max-width: 680px;">
+      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 0.85rem;">
+        <div>
+          <h2 style="margin: 0; font-family: var(--font-title); font-size: 1.3rem;">依文章內容智慧梳理</h2>
+          <p style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.2rem;">系統已分析文章實際內文與詞彙脈絡（不使用原有文章分類），以下為建議的章節分組，您可修改輯名後套用：</p>
+        </div>
+        <button type="button" class="icon-btn" id="book-cluster-close"><i data-lucide="x"></i></button>
+      </div>
+      <div class="modal-body" style="padding: 1rem 0 0 0;">
+        <div id="book-cluster-preview" class="book-cluster-preview">
+          <!-- Dynamically populated content clusters -->
+        </div>
+        <div class="book-modal-footer">
+          <span class="book-picker-count" style="font-size: 0.78rem;">套用後仍可隨時微調、搬移或新增章節</span>
+          <div style="display: flex; gap: 0.6rem;">
+            <button type="button" id="book-cluster-cancel" class="secondary-btn">先不了</button>
+            <button type="button" id="book-cluster-apply" class="primary-btn">套用為章節</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Book Full-Article Literary Reader Modal (書頁全文閱讀模式) -->
+  <div class="modal-overlay hidden" id="book-reader-modal" style="z-index: 195;">
+    <div class="book-reader-paper glass-panel">
+      <div class="book-reader-topbar">
+        <span id="book-reader-breadcrumb" class="book-reader-breadcrumb">第一輯 · 第 01 篇</span>
+        <div class="book-reader-top-actions">
+          <button type="button" id="book-reader-edit-btn" class="book-link-btn" title="編輯此篇文章">
+            <i data-lucide="edit-3"></i>
+            <span>編輯</span>
+          </button>
+          <button type="button" id="book-reader-close" class="icon-btn" title="關閉閱讀">
+            <i data-lucide="x"></i>
+          </button>
+        </div>
+      </div>
+
+      <article class="book-reader-article" id="book-reader-article">
+        <!-- Dynamically rendered full book page -->
+      </article>
+
+      <div class="book-reader-nav" id="book-reader-nav">
+        <!-- Previous / Next chapter passage navigation -->
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Notification Wrapper -->
   <div class="toast-wrapper" id="toast-wrapper"></div>
 
   <!-- Main JavaScript File -->
-  <script type="module" src="app.js?v=32"></script>
+  <script type="module" src="app.js?v=33"></script>
 </body>
 </html>
