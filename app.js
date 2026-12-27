@@ -2098,9 +2098,9 @@ function renderEditorBlocks() {
   setupViewportPinner();
 }
 
-// Bind viewport pinner helper to scroll active inputs above the keyboard
+// Bind viewport pinner helper ONLY for single-line inputs (never hijack scroll on long textareas)
 function setupViewportPinner() {
-  const inputs = DOM.writeForm.querySelectorAll('input[type="text"], input[type="url"], textarea, select');
+  const inputs = DOM.writeForm.querySelectorAll('input[type="text"], input[type="url"], select');
   inputs.forEach(inputEl => {
     if (inputEl.dataset.pinnerBound) return;
     inputEl.dataset.pinnerBound = "true";
@@ -2110,73 +2110,112 @@ function setupViewportPinner() {
       if (!container) return;
       
       setTimeout(() => {
+        if (document.activeElement !== inputEl) return;
         const containerRect = container.getBoundingClientRect();
+        const vvHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+        const visibleBottom = Math.min(containerRect.bottom, vvHeight);
         const inputRect = inputEl.getBoundingClientRect();
         
-        // Calculate target scroll position to center the input element
-        const relativeTop = inputRect.top - containerRect.top;
-        const targetScroll = container.scrollTop + relativeTop - (containerRect.height / 2) + (inputRect.height / 2);
-        
-        container.scrollTo({
-          top: Math.max(0, targetScroll),
-          behavior: 'smooth'
-        });
-      }, 300); // Wait for mobile keyboard to fully slide in
+        // Only nudge if the single-line input is actually hidden below the keyboard or above the fold
+        if (inputRect.bottom > visibleBottom - 40) {
+          container.scrollTop += (inputRect.bottom - (visibleBottom - 80));
+        } else if (inputRect.top < containerRect.top + 20) {
+          container.scrollTop -= ((containerRect.top + 40) - inputRect.top);
+        }
+      }, 280);
     });
   });
 }
 
-// Textarea auto-resize helper
+// Reusable hidden off-screen mirror for zero-collapse textarea measurement (prevents scroll jumping)
+let _textareaMirror = null;
+function getTextareaMirror(el) {
+  if (!_textareaMirror) {
+    _textareaMirror = document.createElement('div');
+    _textareaMirror.setAttribute('aria-hidden', 'true');
+    _textareaMirror.style.cssText = 'position:fixed;top:-99999px;left:-99999px;visibility:hidden;pointer-events:none;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:break-word;box-sizing:border-box;';
+    document.body.appendChild(_textareaMirror);
+  }
+  const style = window.getComputedStyle(el);
+  _textareaMirror.style.width = `${el.clientWidth}px`;
+  _textareaMirror.style.fontFamily = style.fontFamily;
+  _textareaMirror.style.fontSize = style.fontSize;
+  _textareaMirror.style.fontWeight = style.fontWeight;
+  _textareaMirror.style.lineHeight = style.lineHeight;
+  _textareaMirror.style.letterSpacing = style.letterSpacing;
+  _textareaMirror.style.padding = style.padding;
+  _textareaMirror.style.border = style.border;
+  return _textareaMirror;
+}
+
+function measureTextHeight(el, text) {
+  const mirror = getTextareaMirror(el);
+  // Trailing zero-width space ensures a trailing newline is measured with full line height
+  mirror.textContent = text + (text.endsWith('\n') || text.length === 0 ? '\u200b' : '');
+  return mirror.scrollHeight;
+}
+
+// Textarea auto-resize helper (zero-collapse: NEVER sets height='auto' while typing)
 window.autoResizeTextarea = function(el) {
   if (!el) return;
-  // To prevent iOS Safari cursor/layout jumping, only trigger 'auto' height calculations 
-  // if the scrollHeight decreases (meaning the text length shrunk).
+  const minHeight = 180;
+  const prevLen = Number(el.dataset.lastLen || 0);
+  const currLen = el.value.length;
+  el.dataset.lastLen = String(currLen);
+
+  // Fast path: growing while typing forward — expand directly without collapsing height
   if (el.scrollHeight > el.clientHeight) {
-    el.style.height = `${el.scrollHeight}px`;
-  } else {
-    // Content shrunk, recalculate height safely
-    const oldScrollTop = window.scrollY;
-    const container = el.closest('.editor-container');
-    const containerScrollTop = container ? container.scrollTop : 0;
-    
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
-    
-    // Restore scroll positions to prevent jumping
-    if (window.scrollY !== oldScrollTop) {
-      window.scrollTo(window.scrollX, oldScrollTop);
-    }
-    if (container && container.scrollTop !== containerScrollTop) {
-      container.scrollTop = containerScrollTop;
+    el.style.height = `${Math.max(minHeight, el.scrollHeight)}px`;
+    return;
+  }
+
+  // Only measure for shrinking if text was actually deleted, using off-screen mirror so the live textarea NEVER collapses
+  if (currLen < prevLen || !el.style.height) {
+    const measured = measureTextHeight(el, el.value);
+    const targetHeight = Math.max(minHeight, measured);
+    const currentHeight = el.clientHeight;
+    if (Math.abs(targetHeight - currentHeight) > 4) {
+      const container = el.closest('.editor-container');
+      const savedScrollTop = container ? container.scrollTop : 0;
+      el.style.height = `${targetHeight}px`;
+      if (container && container.scrollTop !== savedScrollTop) {
+        container.scrollTop = savedScrollTop;
+      }
     }
   }
 };
 
-// Keep typing cursor in viewport above mobile keyboard
+// Keep typing cursor calmly above the bottom breathing buffer without ever jumping upward
 window.keepCursorInView = function(el) {
-  if (!el) return;
+  if (!el || document.activeElement !== el) return;
   const container = el.closest('.editor-container');
   if (!container) return;
-  
-  setTimeout(() => {
+
+  requestAnimationFrame(() => {
     if (document.activeElement !== el) return;
-    
+
     const containerRect = container.getBoundingClientRect();
+    const vvHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    const visibleBottom = Math.min(containerRect.bottom, vvHeight);
     const elRect = el.getBoundingClientRect();
-    
-    // Check where the typing cursor is roughly located in the element
-    const cursorPercent = el.value.length > 0 ? (el.selectionStart / el.value.length) : 1;
-    const cursorY = elRect.top + (elRect.height * cursorPercent);
-    
-    // If the cursor goes below the visible bottom of the container (with a 80px buffer for mobile keyboards)
-    if (cursorY > containerRect.bottom - 80) {
-      const scrollDiff = cursorY - containerRect.bottom + 120;
-      container.scrollBy({ top: scrollDiff, behavior: 'smooth' });
-    } else if (elRect.top < containerRect.top + 40) {
-      const scrollDiff = containerRect.top - elRect.top + 60;
-      container.scrollBy({ top: -scrollDiff, behavior: 'smooth' });
+
+    // Measure exact Y offset of the actual caret inside the textarea
+    const caretPos = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
+    const textBeforeCaret = el.value.slice(0, caretPos);
+    const caretOffsetY = measureTextHeight(el, textBeforeCaret);
+    const caretViewportY = elRect.top + caretOffsetY;
+
+    // Maintain a steady fixed bottom breathing room (at least 160px on desktop, 110px above mobile keyboard)
+    const isMobile = window.innerWidth <= 600;
+    const bottomBuffer = isMobile ? 110 : 160;
+    const safeLineBottom = visibleBottom - bottomBuffer;
+
+    // ONLY scroll down gently by exact delta when the caret approaches the bottom buffer.
+    // Never scroll upward when typing at the bottom of a tall textarea!
+    if (caretViewportY > safeLineBottom) {
+      container.scrollTop += (caretViewportY - safeLineBottom);
     }
-  }, 50);
+  });
 };
 
 // Reorder block up/down

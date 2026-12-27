@@ -935,12 +935,18 @@ body {
   max-width: 780px;
   max-height: 90vh;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 2rem;
   transform: translateY(0);
   transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
+}
+
+/* Fixed generous bottom breathing room in writing editor to prevent bottom-edge jumpiness */
+#editor-modal .editor-container {
+  padding-bottom: 40vh;
 }
 
 .modal-overlay.hidden .editor-container {
@@ -1600,9 +1606,12 @@ body {
     max-width: 100% !important;
     margin: 0 !important;
     padding: 1rem !important;
-    padding-bottom: 260px !important;
     max-height: 98dvh !important;
     border-radius: 12px;
+  }
+
+  #editor-modal .editor-container {
+    padding-bottom: 48dvh !important;
   }
   
   .diary-card-header {
@@ -1750,17 +1759,17 @@ body {
 .block-text-input {
   background: none !important;
   border: none !important;
-  font-size: 0.95rem;
-  line-height: 1.6;
+  font-size: 0.98rem;
+  line-height: 1.8;
   color: var(--text-primary);
   resize: none;
   overflow: hidden;
   width: 100%;
   outline: none;
-  padding: 0;
+  padding: 0 0 1.25rem 0;
   margin: 0;
-  min-height: 150px;
-  field-sizing: content;
+  min-height: 180px;
+  overflow-anchor: none;
 }
 
 .block-caption-input {
